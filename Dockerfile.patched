@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake pkg-config clang nasm yasm \
       libssl-dev libasound2-dev libx264-dev \
       libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev \
-      libvpx-dev libv4l-dev libopus-dev libdav1a-dev \
+      libvpx-dev libopus-dev \
       protobuf-compiler git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
