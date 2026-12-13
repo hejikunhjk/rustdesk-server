@@ -22,8 +22,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          submodules: false
 
-      - name: Update hbb_common submodule
+      - name: Initialize and update hbb_common submodule
         run: |
           git submodule sync
           git -c protocol.allow=always submodule update --init --remote libs/hbb_common
