@@ -1,0 +1,11 @@
+# cross 构建配置
+#
+# cross-rs 的 musl 镜像不含 OpenSSL 开发库，openssl-sys 会构建失败。
+# 这里用 pre-build 在容器内预装 libssl-dev（即使已去掉 --all-features，
+# 依赖图变化时也能兜底）。
+
+[target.x86_64-unknown-linux-musl]
+pre-build = [
+    "apt-get update",
+    "apt-get install -y --no-install-recommends libssl-dev pkg-config",
+]
