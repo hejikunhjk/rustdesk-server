@@ -1,0 +1,164 @@
+name: Build patched hbbs/hbbr
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 1'  # 每周一凌晨同步上游
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/rustdesk-server
+  PAT_TAG: patched-latest
+
+jobs:
+  build:
+    name: Build amd64 binaries
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Init hbb_common submodule
+        run: |
+          git submodule sync
+          git -c protocol.allow=always submodule update --init --recursive libs/hbb_common
+          git -C libs/hbb_common rev-parse HEAD
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.85.0"
+          components: rustfmt
+          target: x86_64-unknown-linux-musl
+
+      - name: Fix ed25519/signature lock conflict
+        run: |
+          # 上游 Cargo.lock 把 ed25519 1.5.0 锁到 signature 1.5.0，
+          # 但 ed25519 1.5.0 需要 signature 2.x（Signature trait）。
+          # 让 cargo 重新解析依赖以修正。
+          cargo update -p ed25519 --precise 1.5.0 || true
+          cargo update -p signature@1.5.0 --precise 2.2.0 || true
+          grep -A2 'name = "ed25519"' Cargo.lock || true
+
+      - name: Build
+        uses: actions-rs/cargo@v1
+        with:
+          command: build
+          args: --release --all-features --target=x86_64-unknown-linux-musl
+          use-cross: true
+
+      - name: Exec chmod
+        run: chmod -v a+x target/x86_64-unknown-linux-musl/release/*
+
+      - name: Publish Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-linux-amd64
+          path: |
+            target/x86_64-unknown-linux-musl/release/hbbr
+            target/x86_64-unknown-linux-musl/release/hbbs
+            target/x86_64-unknown-linux-musl/release/rustdesk-utils
+          if-no-files-found: error
+
+  docker:
+    name: Build and push patched Docker image
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-linux-amd64
+          path: docker/rootfs/usr/bin
+
+      - name: Make binaries executable
+        run: chmod -v a+x docker/rootfs/usr/bin/*
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GH_PAT }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: "./docker"
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            S6_ARCH=x86_64
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:patched-${{ github.run_number }}
+
+  deploy-nas:
+    name: Deploy to NAS
+    needs: docker
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to NAS via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.NAS_HOST }}
+          port: ${{ secrets.NAS_PORT }}
+          username: ${{ secrets.NAS_USER }}
+          key: ${{ secrets.NAS_SSH_KEY }}
+          script: |
+            set -e
+            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}"
+            echo "Pulling ${IMAGE}..."
+            docker pull "${IMAGE}"
+
+            # 备份当前容器配置
+            docker inspect rustdesk-rustdesk-hbbs > "/volume1/docker/hbbs_backup_$(date +%s).json" 2>/dev/null || true
+            docker inspect rustdesk-rustdesk-hbbr > "/volume1/docker/hbbr_backup_$(date +%s).json" 2>/dev/null || true
+
+            # 停止并重命名旧容器（保留回滚能力）
+            docker stop rustdesk-rustdesk-hbbs rustdesk-rustdesk-hbbr 2>/dev/null || true
+            docker rename rustdesk-rustdesk-hbbs "rustdesk-rustdesk-hbbs-old-$(date +%s)" 2>/dev/null || true
+            docker rename rustdesk-rustdesk-hbbr "rustdesk-rustdesk-hbbr-old-$(date +%s)" 2>/dev/null || true
+            docker update --restart=no rustdesk-rustdesk-hbbs-old* 2>/dev/null || true
+            docker update --restart=no rustdesk-rustdesk-hbbr-old* 2>/dev/null || true
+
+            # 启动新 hbbs（关键：不加 -k，让它从 id_ed25519 加载私钥）
+            docker run -d \
+              --name rustdesk-rustdesk-hbbs \
+              --network host \
+              --dns 223.5.5.5 --dns 2400:3200::1 \
+              --restart always \
+              -v /volume1/docker/hbbs:/root \
+              "${IMAGE}" \
+              hbbs -r rustdesk.drpo.top:21117 -R rustdesk.drpo.top:21116
+
+            # 启动新 hbbr
+            docker run -d \
+              --name rustdesk-rustdesk-hbbr \
+              --network host \
+              --dns 223.5.5.5 --dns 2400:3200::1 \
+              --restart always \
+              -v /volume1/docker/hbbr:/root \
+              "${IMAGE}" \
+              hbbr
+
+            # 验证
+            sleep 5
+            docker logs rustdesk-rustdesk-hbbs 2>&1 | head -20
+            docker ps --filter name=rustdesk-rustdesk --format "table {{.Names}}\t{{.Status}}"
