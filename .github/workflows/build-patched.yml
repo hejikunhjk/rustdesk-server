@@ -51,6 +51,17 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:patched-${{ github.run_number }}
 
+      - name: Make container package public
+        run: |
+          set -e
+          curl -sS -X PATCH \
+            -H "Authorization: Bearer ${{ secrets.GH_PAT }}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/user/packages/container/rustdesk-server \
+            -d '{"visibility":"public"}' -o /tmp/pkg.json -w '%{http_code}\n'
+          cat /tmp/pkg.json
+
       - name: Export image tarball
         run: |
           set -e
@@ -76,20 +87,11 @@ jobs:
         with:
           name: rustdesk-server-patched-image
 
-      - name: Copy tarball to NAS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.NAS_HOST }}
-          port: ${{ secrets.NAS_PORT }}
-          username: ${{ secrets.NAS_USER }}
-          password: ${{ secrets.NAS_PASSWORD }}
-          source: image.tar.gz
-          target: /tmp
-
       - name: Deploy on NAS
         uses: appleboy/ssh-action@v1
         env:
           NAS_PASSWORD: ${{ secrets.NAS_PASSWORD }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}
         with:
           host: ${{ secrets.NAS_HOST }}
           port: ${{ secrets.NAS_PORT }}
@@ -102,9 +104,8 @@ jobs:
             printf '%s\n' "${NAS_PASSWORD}" | sudo -S -v
             d() { sudo -n "${DOCKER}" "$@"; }
 
-            echo "Loading image..."
-            sudo -n gunzip -c /tmp/image.tar.gz | sudo -n "${DOCKER}" load
-            rm -f /tmp/image.tar.gz
+            echo "Pulling image..."
+            d pull "${IMAGE}"
 
             IMG=$(d images --format '{{.Repository}}:{{.Tag}}' | grep 'rustdesk-server:patched-latest' | head -1)
             echo "Image: ${IMG}"
