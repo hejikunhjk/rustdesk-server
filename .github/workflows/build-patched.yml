@@ -51,57 +51,97 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:patched-${{ github.run_number }}
 
+      - name: Export image tarball
+        run: |
+          set -e
+          docker pull "${REGISTRY}/${IMAGE_NAME}:${PAT_TAG}"
+          docker save "${REGISTRY}/${IMAGE_NAME}:${PAT_TAG}" | gzip -1 > image.tar.gz
+          ls -lh image.tar.gz
+
+      - name: Upload image tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustdesk-server-patched-image
+          path: image.tar.gz
+          retention-days: 7
+
   deploy-nas:
     name: Deploy to NAS
     needs: build
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to NAS via SSH
-        uses: appleboy/ssh-action@v1
+      - name: Download image tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: rustdesk-server-patched-image
+
+      - name: Copy tarball to NAS
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.NAS_HOST }}
           port: ${{ secrets.NAS_PORT }}
           username: ${{ secrets.NAS_USER }}
-          key: ${{ secrets.NAS_SSH_KEY }}
+          password: ${{ secrets.NAS_PASSWORD }}
+          source: image.tar.gz
+          target: /tmp
+
+      - name: Deploy on NAS
+        uses: appleboy/ssh-action@v1
+        env:
+          NAS_PASSWORD: ${{ secrets.NAS_PASSWORD }}
+        with:
+          host: ${{ secrets.NAS_HOST }}
+          port: ${{ secrets.NAS_PORT }}
+          username: ${{ secrets.NAS_USER }}
+          password: ${{ secrets.NAS_PASSWORD }}
+          script_stop: true
           script: |
             set -e
-            IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.PAT_TAG }}"
-            echo "Pulling ${IMAGE}..."
-            docker pull "${IMAGE}"
+            DOCKER=/usr/local/bin/docker
+            printf '%s\n' "${NAS_PASSWORD}" | sudo -S -v
+            d() { sudo -n "${DOCKER}" "$@"; }
+
+            echo "Loading image..."
+            sudo -n gunzip -c /tmp/image.tar.gz | sudo -n "${DOCKER}" load
+            rm -f /tmp/image.tar.gz
+
+            IMG=$(d images --format '{{.Repository}}:{{.Tag}}' | grep 'rustdesk-server:patched-latest' | head -1)
+            echo "Image: ${IMG}"
+            [ -n "${IMG}" ] || { echo "image not found"; exit 1; }
 
             # 备份当前容器配置
-            docker inspect rustdesk-rustdesk-hbbs > "/volume1/docker/hbbs_backup_$(date +%s).json" 2>/dev/null || true
-            docker inspect rustdesk-rustdesk-hbbr > "/volume1/docker/hbbr_backup_$(date +%s).json" 2>/dev/null || true
+            d inspect rustdesk-rustdesk-hbbs > "/volume1/docker/hbbs_backup_$(date +%s).json" || true
+            d inspect rustdesk-rustdesk-hbbr > "/volume1/docker/hbbr_backup_$(date +%s).json" || true
 
             # 停止并重命名旧容器（保留回滚能力）
-            docker stop rustdesk-rustdesk-hbbs rustdesk-rustdesk-hbbr 2>/dev/null || true
-            docker rename rustdesk-rustdesk-hbbs "rustdesk-rustdesk-hbbs-old-$(date +%s)" 2>/dev/null || true
-            docker rename rustdesk-rustdesk-hbbr "rustdesk-rustdesk-hbbr-old-$(date +%s)" 2>/dev/null || true
-            docker update --restart=no rustdesk-rustdesk-hbbs-old* 2>/dev/null || true
-            docker update --restart=no rustdesk-rustdesk-hbbr-old* 2>/dev/null || true
+            d stop rustdesk-rustdesk-hbbs rustdesk-rustdesk-hbbr || true
+            d rename rustdesk-rustdesk-hbbs "rustdesk-rustdesk-hbbs-old-$(date +%s)" || true
+            d rename rustdesk-rustdesk-hbbr "rustdesk-rustdesk-hbbr-old-$(date +%s)" || true
+            for c in $(d ps -a --format '{{.Names}}' | grep 'rustdesk-rustdesk-hb[br]-old'); do d update --restart=no "$c" || true; done
 
             # 启动新 hbbs（关键：不加 -k，让它从 id_ed25519 加载私钥）
-            docker run -d \
+            d run -d \
               --name rustdesk-rustdesk-hbbs \
               --network host \
               --dns 223.5.5.5 --dns 2400:3200::1 \
               --restart always \
               -v /volume1/docker/hbbs:/root \
-              "${IMAGE}" \
+              "${IMG}" \
               hbbs -r rustdesk.drpo.top:21117 -R rustdesk.drpo.top:21116
 
             # 启动新 hbbr
-            docker run -d \
+            d run -d \
               --name rustdesk-rustdesk-hbbr \
               --network host \
               --dns 223.5.5.5 --dns 2400:3200::1 \
               --restart always \
               -v /volume1/docker/hbbr:/root \
-              "${IMAGE}" \
+              "${IMG}" \
               hbbr
 
             # 验证
             sleep 5
-            docker logs rustdesk-rustdesk-hbbs 2>&1 | head -20
-            docker ps --filter name=rustdesk-rustdesk --format "table {{.Names}}\t{{.Status}}"
+            d logs rustdesk-rustdesk-hbbs 2>&1 | head -20
+            d logs rustdesk-rustdesk-hbbr 2>&1 | head -10
+            d ps --filter name=rustdesk-rustdesk --format "table {{.Names}}\t{{.Status}}"
