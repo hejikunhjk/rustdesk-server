@@ -32,18 +32,9 @@ jobs:
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.85.0"
+          toolchain: "stable"
           components: rustfmt
           target: x86_64-unknown-linux-musl
-
-      - name: Fix ed25519/signature lock conflict
-        run: |
-          # 上游 Cargo.lock 把 ed25519 1.5.0 锁到 signature 1.5.0，
-          # 但 ed25519 1.5.0 需要 signature 2.x（Signature trait）。
-          # 让 cargo 重新解析依赖以修正。
-          cargo update -p ed25519 --precise 1.5.0 || true
-          cargo update -p signature@1.5.0 --precise 2.2.0 || true
-          grep -A2 'name = "ed25519"' Cargo.lock || true
 
       - name: Build
         uses: actions-rs/cargo@v1
