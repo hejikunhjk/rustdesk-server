@@ -47,3 +47,6 @@ VOLUME /data
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["hbbs"]
+# 用法: docker run <image> [hbbs|hbbr] [参数...]
+# 例如: docker run <image> hbbs -r rustdesk.drpo.top:21117
+#      docker run <image> hbbr
