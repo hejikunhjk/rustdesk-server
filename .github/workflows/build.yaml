@@ -26,7 +26,7 @@ jobs:
       - name: Update hbb_common submodule
         run: |
           git submodule sync
-          git submodule update --init --remote libs/hbb_common
+          git -c protocol.allow=always submodule update --init --remote libs/hbb_common
 
       - name: Add upstream remote
         run: |
@@ -77,6 +77,13 @@ jobs:
         run: |
           git submodule sync
           git submodule update --init --remote libs/hbb_common
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rustfmt
+          target: x86_64-unknown-linux-musl
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
