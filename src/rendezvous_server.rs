@@ -738,7 +738,6 @@ impl RendezvousServer {
             pk: self.get_pk(&phs.version, phs.id).await,
             relay_server: phs.relay_server.clone(),
             socket_addr_v6: phs.socket_addr_v6.clone(),
-            webrtc_sdp_answer: phs.webrtc_sdp_answer.clone(),
             ..Default::default()
         };
         if let Ok(t) = phs.nat_type.enum_value() {
@@ -878,7 +877,6 @@ impl RendezvousServer {
                     udp_port: ph.udp_port,
                     upnp_port: ph.upnp_port,
                     force_relay: ph.force_relay,
-                    webrtc_sdp_offer: ph.webrtc_sdp_offer.clone(),
                     nat_type: ph.nat_type,
                     relay_server,
                     ..Default::default()
